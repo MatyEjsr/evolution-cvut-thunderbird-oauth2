@@ -39,8 +39,15 @@ Instalátor vše zařídí automaticky v uživatelském prostoru (`~/.local` a `
 - nainstaluje [`email-oauth2-proxy`](https://github.com/simonrob/email-oauth2-proxy) do izolovaného Python virtualenvu,
 - vytvoří konfiguraci vázanou výhradně na `127.0.0.1` s právy `0600`,
 - nastaví a spustí `systemd --user` službu `evolution-cvut-oauth2-proxy.service`,
-- vygeneruje v Evolutionu příslušný IMAP + SMTP účet a identitu,
+- vygeneruje v Evolutionu příslušný IMAP + SMTP účet a uloží náhodné lokální heslo rovnou do **GNOME Keyring** (bez otravných dotazů na heslo),
 - spustí jednorázovou OAuth2 autorizaci a **sám otevře prohlížeč** pro přihlášení přes ČVUT SSO + MFA.
+
+### Proč ne jiná „jednodušší“ řešení?
+
+Empiricky ověřeno proti tenantu `cvut.cz` a balíčkům Evolutionu 3.52:
+- **Microsoft 365 (Graph API) s přepsáním na Client ID Microsoft Office (`d3590ed6-...`):** Microsoft přihlašovací brána spustí ochranu proti phishingu a přesměruje na `/common/wrongplace` (*„This is not the right page“*).
+- **Exchange Web Services (EWS):** Microsoft tento protokol v Exchange Online postupně vypíná (10/2026–04/2027).
+- **Nativní C modul pro `evolution-data-server`:** vyžaduje `sudo` a vývojové `-dev` hlavičky, nefunguje ve Flatpaku a rozbije se při změně ABI v novějších verzích Evolutionu.
 
 ---
 
@@ -54,29 +61,30 @@ Instalátor vše zařídí automaticky v uživatelském prostoru (`~/.local` a `
 
 ## Rychlá instalace (1 příkaz)
 
+Přímo bez ručního klonování repozitáře:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MatyEjsr/evolution-cvut-thunderbird-oauth2/main/bootstrap.sh | bash -s -- \
+  --email uzivatel@cvut.cz \
+  --name "Jan Novák"
+```
+
+Nebo klasicky přes `git clone`:
+
 ```bash
 git clone https://github.com/MatyEjsr/evolution-cvut-thunderbird-oauth2.git
 cd evolution-cvut-thunderbird-oauth2
 ./install.sh
 ```
 
-Nebo neinteraktivně pomocí parametrů:
-
-```bash
-./install.sh \
-  --email uzivatel@cvut.cz \
-  --name "Jan Novák" \
-  --local-password oauth2
-```
-
 ### Jak probíhá první přihlášení
 
-1. Skript se zeptá na e-mail, zobrazované jméno a **lokální zástupné heslo** (např. `oauth2`).
-   - **Nikdy nezadávejte své skutečné ČVUT SSO heslo do lokálního dialogu Evolutionu!** Toto heslo slouží jen mezi Evolutionem a lokální proxy na `127.0.0.1` (proxy jím lokálně chrání uložený OAuth2 token).
+1. Skript se zeptá na e-mail a zobrazované jméno (pokud je nepředáte přes `--email` a `--name`).
+   - Náhodné lokální zástupné heslo se automaticky vygeneruje a uloží do **GNOME Keyring** (`gi.repository.Secret`), takže Evolution nebude chtít žádné heslo ani pro IMAP, ani při prvním odeslání přes SMTP.
+   - *(Pokud by na systému nebyl GNOME Keyring dostupný, skript se zeptá na lokální heslo — **nikdy tam nezadávejte své skutečné ČVUT SSO heslo!**)*
 2. Instalátor spustí proxy a automaticky otevře výchozí prohlížeč s přihlašovací stránkou Microsoftu pro **Mozilla Thunderbird**.
 3. V prohlížeči zadáte své skutečné ČVUT SSO přihlášení + MFA. Po přesměrování na `http://localhost:18080` se token uloží a automaticky obnovuje.
-4. V Evolutionu se pak zobrazí účet `uzivatel@cvut.cz`:
-   - Při prvním otevření složky (IMAP) nebo prvním odeslání e-mailu (SMTP) zadejte do dialogu pro `127.0.0.1` své lokální zástupné heslo (např. `oauth2`) a zaškrtněte uložení do klíčenky.
+4. V Evolutionu se ihned zobrazí a synchronizuje účet `uzivatel@cvut.cz`.
 
 ---
 

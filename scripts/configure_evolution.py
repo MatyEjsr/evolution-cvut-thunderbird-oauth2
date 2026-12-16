@@ -12,6 +12,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    import keyring
+except ImportError:  # pragma: no cover
+    from scripts import keyring  # type: ignore
+
 THUNDERBIRD_CLIENT_ID = "9e5f94bc-e8a4-4e73-b8be-63364c29d753"
 DEFAULT_TENANT = "common"
 DEFAULT_IMAP_PORT = 1993
@@ -292,6 +297,7 @@ def install_configuration(
     smtp_port: int = DEFAULT_SMTP_PORT,
     redirect_port: int = DEFAULT_REDIRECT_PORT,
     evolution_sources_override: str | None = None,
+    local_password: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Generate and optionally write all proxy, systemd, and Evolution files."""
@@ -366,15 +372,24 @@ def install_configuration(
         dir_mode=0o700,
     )
 
+    keyring_stored = False
+    if local_password:
+        label = f'Evolution Data Source "{email}"'
+        imap_ok = keyring.store_evolution_password(imap_uid, local_password, label)
+        smtp_ok = keyring.store_evolution_password(smtp_uid, local_password, label)
+        keyring_stored = imap_ok and smtp_ok
+
     return {
         "dry_run": False,
         "manifest": manifest_data,
+        "keyring_stored": keyring_stored,
     }
 
 
 def uninstall_configuration(
     home: Path | None = None,
     evolution_sources_override: str | None = None,
+    clear_keyring: bool = True,
     dry_run: bool = False,
 ) -> list[str]:
     """Remove only files tracked by manifest.json, preserving all other user accounts."""
@@ -386,6 +401,12 @@ def uninstall_configuration(
     removed: list[str] = []
 
     if manifest:
+        uids = manifest.get("source_uids")
+        if clear_keyring and not dry_run and isinstance(uids, dict):
+            for key in ("imap", "smtp"):
+                uid = uids.get(key)
+                if uid:
+                    keyring.clear_evolution_password(uid)
         for src in manifest.get("source_files", []):
             src_path = Path(src)
             if src_path.exists():
@@ -422,6 +443,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--redirect-port", type=int, default=DEFAULT_REDIRECT_PORT, help="Local OAuth redirect port")
     parser.add_argument("--home", help="Override home directory (mainly for testing)")
     parser.add_argument("--evolution-sources-dir", help="Override Evolution .source directory")
+    parser.add_argument(
+        "--store-keyring-password",
+        default=None,
+        help="Store local proxy password in GNOME Keyring for IMAP and SMTP UIDs",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing files")
     parser.add_argument("--uninstall", action="store_true", help="Remove files created by this installer")
     return parser
@@ -459,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
         smtp_port=args.smtp_port,
         redirect_port=args.redirect_port,
         evolution_sources_override=args.evolution_sources_dir,
+        local_password=args.store_keyring_password,
         dry_run=args.dry_run,
     )
 
@@ -475,6 +502,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {src_path}")
         print(f"  - {result['manifest']['unit_file']}")
         print(f"  - {Path(result['manifest']['config_dir']) / 'emailproxy.config'}")
+        if result.get("keyring_stored"):
+            print("Keyring: stored local IMAP/SMTP password in GNOME Keyring.")
     return 0
 
 

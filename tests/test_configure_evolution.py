@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import configure_evolution as ce  # noqa: E402
@@ -123,6 +124,37 @@ class TestConfigureEvolution(unittest.TestCase):
             updated = proxy_path.read_text(encoding="utf-8")
             self.assertIn("access_token = dummy-access", updated)
             self.assertIn("refresh_token = dummy-refresh", updated)
+
+    def test_keyring_store_and_clear_with_mocked_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            secret_pw = "test-local-secret-xyz"
+            with mock.patch.object(ce.keyring, "store_evolution_password", return_value=True) as mock_store, \
+                 mock.patch.object(ce.keyring, "clear_evolution_password", return_value=True) as mock_clear:
+                result = ce.install_configuration(
+                    email="uzivatel@cvut.cz",
+                    display_name="Jan Novák",
+                    home=home,
+                    local_password=secret_pw,
+                )
+                self.assertTrue(result["keyring_stored"])
+                uids = result["manifest"]["source_uids"]
+                expected_calls = [
+                    mock.call(uids["imap"], secret_pw, 'Evolution Data Source "uzivatel@cvut.cz"'),
+                    mock.call(uids["smtp"], secret_pw, 'Evolution Data Source "uzivatel@cvut.cz"'),
+                ]
+                self.assertEqual(mock_store.call_args_list, expected_calls)
+
+                # Local password must never be persisted in plain config/manifest/source files.
+                paths = ce.default_paths(home)
+                for p in [paths["proxy_config"], paths["manifest"], *(Path(s) for s in result["manifest"]["source_files"])]:
+                    self.assertNotIn(secret_pw, p.read_text(encoding="utf-8"))
+
+                ce.uninstall_configuration(home=home)
+                self.assertEqual(
+                    mock_clear.call_args_list,
+                    [mock.call(uids["imap"]), mock.call(uids["smtp"])],
+                )
 
 
 if __name__ == "__main__":
