@@ -145,12 +145,22 @@ Náhlédnutí změn bez zápisu na disk:
 
 ## Časté problémy
 
-- **`Caught network error ... [Errno -2] Name or service not known` (pomalé DNS přes VPN / Pi-hole):**
-  - Pokud za VPN používáte **Pi-hole** (v6) se zapnutým `dns.dnssec = true` a vícero upstreamy (např. OpenDNS), krátké TTL a CNAME řetězec `*.cloud.microsoft` umí vyvolat bouři `dnssec-retry[DS]` a 20s+ timeouty `getaddrinfo()`. Řešení: v Pi-hole nastavte `dns.dnssec = false` (Cloudflare `1.1.1.1` / Google `8.8.8.8` / Quad9 `9.9.9.11` validují DNSSEC na upstreamu samy) a nepoužívejte problematické upstreamy.
-  - U **WireGuard VPN** na mobilních sítích / hotspotech pomáhá nastavit u klienta `PersistentKeepalive = 25` a `MTU = 1280` (zabrání zahazování větších UDP DNS odpovědí a uspávání NAT mapování).
-  - Rychlou kontrolu pro konkrétní CNAME domény M365 a Entra ID lze ověřit i v Pi-hole allowlistu (`outlook.office365.com`, `smtp.office365.com`, `outlook.cloud.microsoft`, `login.microsoftonline.com`, `*.outlook.mira.tm.svc.cloud.microsoft`, `*.outlook.acdc.tm.svc.cloud.microsoft`, `*.aadg.trafficmanager.net`).
-- **V Evolutionu už mám starý nefunkční účet typu `Microsoft 365` / `EWS`:**
-  Pokud vám stále vyskakuje okno s chybou `AADSTS50105` pro *GNOME Evolution*, odeberte nebo zakažte starý účet v **Evolution → Úpravy → Předvolby → E-mailové účty**.
+- **Chybí `python3-venv` (Ubuntu / Debian / Mint):**
+  Minimální instalace Pythonu neobsahuje modul `venv`. Nainstalujte ho přes `sudo apt install python3-venv`.
+- **Nový účet se v Evolutionu neobjevil nebo píše `Socket I/O timed out`:**
+  Pokud Evolution běžel už během instalace, nemusí nově vytvořené zdroje hned převzít — nebo zobrazuje starou chybu ze spojení, které vypršelo během MFA v prohlížeči. Pomůže úplný restart Evolutionu (`evolution --force-shutdown` a znovu spustit), zavřít chybovou lištu a kliknout na **Odeslat / Přijmout**.
+- **Evolution se ptá na heslo pro `127.0.0.1` (KDE / jiný desktop, chybějící `python3-gi` nebo zamčená klíčenka):**
+  Když není dostupný GNOME Keyring (`gi.repository.Secret`), nelze heslo předvyplnit automaticky. Do dialogu zadejte svoje lokální zástupné heslo (nikdy ne skutečné ČVUT SSO heslo!) a nechte ho uložit do klíčenky. Stejné heslo pak zadejte i při prvním odeslání e-mailu přes SMTP.
+- **Obsazený port (`Address already in use` — např. Proton Mail Bridge, DavMail nebo dev server na `18080`):**
+  Spusťte instalátor s vlastními volnými porty: `./install.sh --imap-port 2993 --smtp-port 2587 --redirect-port 18081`.
+- **Prohlížeč se neotevře automaticky (Wayland, tiling WM nebo instalace přes SSH):**
+  Otevřete vypsané přihlašovací URL z terminálu ručně (případně ho kdykoli vypíšete přes `journalctl --user -u evolution-cvut-oauth2-proxy -f`).
+- **Stále vyskakuje chyba `AADSTS50105` (*GNOME Evolution*):**
+  V Evolutionu zůstal starý účet typu `Microsoft 365` nebo `Exchange Web Services`. Odeberte nebo zakažte ho v **Evolution → Úpravy → Předvolby → E-mailové účty**.
+- **Přihlašovací jméno vs. fakultní alias (ČVUT):**
+  Jako `--email` zadejte vždy hlavní přihlašovací tvar `uzivatel@cvut.cz` (ne alias jako `@fel.cvut.cz` nebo `@fit.cvut.cz`). Preferovanou odesílací adresu (From) pak můžete nastavit přímo v identitě účtu v Evolutionu.
+- **Výpadek po probuzení notebooku, změně sítě / VPN nebo po delší nečinnosti (90 dní):**
+  Po změně hesla nebo vypršení refresh tokenu spusťte znovu `./install.sh` pro obnovení OAuth2 autorizace. Pokud po přepnutí Wi-Fi / VPN proxy hlásí chybu sítě, zkontrolujte `./scripts/status.sh` a případně službu restartujte (`systemctl --user restart evolution-cvut-oauth2-proxy.service`). *(Pozn.: u vlastních VPN/DNS jako Pi-hole nebo WireGuard může při dlouhých DNS řetězcích `*.cloud.microsoft` pomoci vypnutí redundantního `dns.dnssec` v Pi-hole a nižší `MTU = 1280` / `PersistentKeepalive = 25` u WireGuardu.)*
 - **Flatpak verze Evolutionu:**
   Instalátor automaticky hledá `~/.config/evolution/sources` a pokud neexistuje, použije `~/.var/app/org.gnome.Evolution/config/evolution/sources` (případně lze předat `--evolution-sources-dir`).
 
