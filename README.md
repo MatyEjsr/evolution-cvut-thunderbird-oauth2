@@ -6,6 +6,15 @@
 
 ---
 
+## Motivace
+
+Tento projekt vznikl z frustrace okolo přihlašování k firemním a univerzitním účtům **Microsoft 365 (Entra ID)** na Linuxu. Pokud chcete používat rychlý, čistý a systémově integrovaný e-mailový klient, narážíte často na umělé blokace ze strany IT politik:
+
+- **Proč GNOME Evolution:** Evolution je nativní aplikace v C/GTK — je znatelně rychlejší a úspornější na paměť než webmail nebo těžkopádnější klienty postavené na prohlížečovém jádru. Má čisté, stabilní rozhraní bez nánosu pochybných doplňků třetích stran, hlubokou integraci s GNOME (sdílený kalendář, úkoly a kontakty v celém systému) a silný důraz na bezpečnost: hesla i tokeny ukládá do systémové klíčenky (**GNOME Keyring**), nativně používá systémové **GnuPG** (včetně hardwarových klíčů) a ve výchozím nastavení blokuje JavaScript i vzdálené obrázky.
+- **Frustrace s firemním Microsoft 365:** Mnoho organizací (včetně ČVUT) v Microsoft Entra ID povoluje jen úzký seznam schválených aplikací (typicky Outlook a **Mozilla Thunderbird**) a ostatní klienty jako *GNOME Evolution* tvrdě blokuje chybou `AADSTS50105`. Vestavěné IMAP OAuth2 v Evolutionu 3.52 navíc cílí jen na osobní účty `login.live.com`. Tento nástroj proto čistě a bez nutnosti sahat do zdrojových kódů nebo mít `root` práva přemostí Evolution na povolené Application ID Thunderbirdu.
+
+---
+
 ## Proč je to potřeba?
 
 1. **Vestavěné IMAP OAuth2 (`Outlook`) v Evolutionu 3.52** cílí natvrdo na osobní účty `login.live.com` (`wl.imap`), takže se školními/firemními účty v Microsoft Entra ID nefunguje.
@@ -68,6 +77,39 @@ Nebo neinteraktivně pomocí parametrů:
 3. V prohlížeči zadáte své skutečné ČVUT SSO přihlášení + MFA. Po přesměrování na `http://localhost:18080` se token uloží a automaticky obnovuje.
 4. V Evolutionu se pak zobrazí účet `uzivatel@cvut.cz`:
    - Při prvním otevření složky (IMAP) nebo prvním odeslání e-mailu (SMTP) zadejte do dialogu pro `127.0.0.1` své lokální zástupné heslo (např. `oauth2`) a zaškrtněte uložení do klíčenky.
+
+---
+
+## Instalace pomocí AI agenta
+
+Pokud chcete instalaci svěřit AI agentovi v terminálu nebo IDE (Antigravity, Claude Code, Codex, Gemini CLI, Cursor apod.), můžete mu rovnou předat tento prompt *(doplňte svůj e-mail a jméno)*:
+
+> Nainstaluj mi podle repozitáře `https://github.com/MatyEjsr/evolution-cvut-thunderbird-oauth2` lokální OAuth2 proxy s Client ID Thunderbirdu pro můj účet `uzivatel@cvut.cz` (jméno `"Jan Novák"`) v GNOME Evolution. Použij neinteraktivní postup (`--dry-run`, pak `--skip-auth`), ověř stav přes `./scripts/status.sh`, nikdy po mně nechtěj skutečné ČVUT SSO heslo (jako lokální zástupné heslo použij `oauth2`) a nakonec spusť `scripts/authorize.py`, abych mohl dokončit SSO + MFA v prohlížeči.
+
+### Doporučená sekvence příkazů pro AI agenta
+
+```bash
+# 1. Naklonovat repozitář
+git clone https://github.com/MatyEjsr/evolution-cvut-thunderbird-oauth2.git
+cd evolution-cvut-thunderbird-oauth2
+
+# 2. Náhled změn bez zápisu na disk (ověření cest a parametrů)
+./install.sh --dry-run --email uzivatel@cvut.cz --name "Jan Novák" --local-password oauth2
+
+# 3. Instalace virtualenvu, konfigurace proxy, systemd --user služby a Evolution účtu
+./install.sh --email uzivatel@cvut.cz --name "Jan Novák" --local-password oauth2 --skip-auth
+
+# 4. Kontrola stavu služby, lokálních portů 1993/1587, DNS a bannerů
+./scripts/status.sh
+
+# 5. Spuštění jednorázové OAuth2 autorizace (vypíše URL a otevře prohlížeč pro uživatele)
+python3 scripts/authorize.py --email uzivatel@cvut.cz --password oauth2
+```
+
+**Bezpečnostní pravidla pro agenta:**
+- Nikdy od uživatele nepožadujte ani do příkazů/souborů neukládejte skutečné ČVUT / Microsoft SSO heslo — parametr `--local-password` slouží výhradně pro lokální spojení mezi Evolutionem a `127.0.0.1`.
+- Krok 5 (`authorize.py`) vyžaduje interaktivní přihlášení a MFA v prohlížeči samotným uživatelem.
+- Pokud `status.sh` nebo `authorize.py` nahlásí pomalé či selhávající DNS pro `outlook.office365.com`, zkontrolujte `resolvectl status` (častý problém při zapnuté VPN přesměrovávající veškeré DNS dotazy `~.`).
 
 ---
 
