@@ -145,8 +145,10 @@ Náhlédnutí změn bez zápisu na disk:
 
 ## Časté problémy
 
-- **`Caught network error ... [Errno -2] Name or service not known` (pomalé DNS přes VPN):**
-  Některé VPN tunely filtrují větší UDP/EDNS0 DNS odpovědi pro `outlook.office365.com`, což způsobí překročení 20s timeoutu `getaddrinfo()`. Řešením je provést první OAuth2 přihlášení mimo VPN nebo na VPN nastavit split-DNS (nepřesměrovávat veřejné dotazy `~.` přes tunel).
+- **`Caught network error ... [Errno -2] Name or service not known` (pomalé DNS přes VPN / Pi-hole):**
+  - Pokud za VPN používáte **Pi-hole** (v6) se zapnutým `dns.dnssec = true` a vícero upstreamy (např. OpenDNS), krátké TTL a CNAME řetězec `*.cloud.microsoft` umí vyvolat bouři `dnssec-retry[DS]` a 20s+ timeouty `getaddrinfo()`. Řešení: v Pi-hole nastavte `dns.dnssec = false` (Cloudflare `1.1.1.1` / Google `8.8.8.8` / Quad9 `9.9.9.11` validují DNSSEC na upstreamu samy) a nepoužívejte problematické upstreamy.
+  - U **WireGuard VPN** na mobilních sítích / hotspotech pomáhá nastavit u klienta `PersistentKeepalive = 25` a `MTU = 1280` (zabrání zahazování větších UDP DNS odpovědí a uspávání NAT mapování).
+  - Rychlou kontrolu pro konkrétní CNAME domény M365 a Entra ID lze ověřit i v Pi-hole allowlistu (`outlook.office365.com`, `smtp.office365.com`, `outlook.cloud.microsoft`, `login.microsoftonline.com`, `*.outlook.mira.tm.svc.cloud.microsoft`, `*.outlook.acdc.tm.svc.cloud.microsoft`, `*.aadg.trafficmanager.net`).
 - **V Evolutionu už mám starý nefunkční účet typu `Microsoft 365` / `EWS`:**
   Pokud vám stále vyskakuje okno s chybou `AADSTS50105` pro *GNOME Evolution*, odeberte nebo zakažte starý účet v **Evolution → Úpravy → Předvolby → E-mailové účty**.
 - **Flatpak verze Evolutionu:**

@@ -19,9 +19,17 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    --evolution-sources-dir) EVOLUTION_SOURCES_DIR="${2:-}"; shift 2 ;;
+    --evolution-sources-dir)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Chyba: volba $1 vyžaduje cestu." >&2
+        usage >&2
+        exit 2
+      fi
+      EVOLUTION_SOURCES_DIR="$2"
+      shift 2
+      ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "Neznámá volba: $1" >&2; usage; exit 2 ;;
+    *) echo "Neznámá volba: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
@@ -34,7 +42,7 @@ if [[ -n "$EVOLUTION_SOURCES_DIR" ]]; then
 fi
 
 if [[ "$DRY_RUN" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
-  if systemctl --user status >/dev/null 2>&1; then
+  if systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user disable --now "$SERVICE_NAME" 2>/dev/null || true
   fi
 fi
@@ -42,7 +50,7 @@ fi
 python3 "$SCRIPT_DIR/scripts/configure_evolution.py" "${ARGS[@]}"
 
 if [[ "$DRY_RUN" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
-  if systemctl --user status >/dev/null 2>&1; then
+  if systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user daemon-reload
     systemctl --user restart evolution-source-registry.service 2>/dev/null || true
   fi

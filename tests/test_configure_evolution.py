@@ -9,11 +9,13 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import authorize  # noqa: E402
 import configure_evolution as ce  # noqa: E402
 
 
@@ -155,6 +157,117 @@ class TestConfigureEvolution(unittest.TestCase):
                     mock_clear.call_args_list,
                     [mock.call(uids["imap"]), mock.call(uids["smtp"])],
                 )
+
+    def test_merge_preserves_other_accounts_and_clears_tokens_on_rotation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            proxy_path = ce.default_paths(home)["proxy_config"]
+            proxy_path.parent.mkdir(parents=True, exist_ok=True)
+            proxy_path.write_text(
+                "[emailproxy]\n"
+                "delete_account_token_on_password_error = False\n\n"
+                "[other@example.com]\n"
+                "client_id = other-client\n"
+                "access_token = other-access\n"
+                "refresh_token = other-refresh\n",
+                encoding="utf-8",
+            )
+
+            ce.install_configuration(email="uzivatel@cvut.cz", display_name="Jan Novák", home=home)
+            cfg = configparser.RawConfigParser()
+            cfg.optionxform = str
+            cfg.read(proxy_path, encoding="utf-8")
+            self.assertTrue(cfg.has_section("other@example.com"))
+            self.assertEqual(cfg.get("other@example.com", "access_token"), "other-access")
+            self.assertTrue(cfg.has_section("uzivatel@cvut.cz"))
+
+            cfg.set("uzivatel@cvut.cz", "access_token", "cvut-old-access")
+            cfg.set("uzivatel@cvut.cz", "refresh_token", "cvut-old-refresh")
+            with proxy_path.open("w", encoding="utf-8") as handle:
+                cfg.write(handle)
+
+            ce.install_configuration(
+                email="uzivatel@cvut.cz",
+                display_name="Jan Novák",
+                home=home,
+                clear_tokens=True,
+            )
+            cfg_after = configparser.RawConfigParser()
+            cfg_after.optionxform = str
+            cfg_after.read(proxy_path, encoding="utf-8")
+            self.assertFalse(cfg_after.has_option("uzivatel@cvut.cz", "access_token"))
+            self.assertFalse(cfg_after.has_option("uzivatel@cvut.cz", "refresh_token"))
+            self.assertEqual(cfg_after.get("other@example.com", "access_token"), "other-access")
+            self.assertEqual(cfg_after.get("other@example.com", "refresh_token"), "other-refresh")
+
+    def test_validation_rejects_bad_email_and_ports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for bad_email in ("bad [email]@cvut.cz", "user with@space.cz", "no-at-sign"):
+                with self.assertRaises(ValueError):
+                    ce.install_configuration(email=bad_email, display_name="X", home=home, dry_run=True)
+            with self.assertRaises(ValueError):
+                ce.install_configuration(
+                    email="uzivatel@cvut.cz",
+                    display_name="X",
+                    home=home,
+                    imap_port=1993,
+                    smtp_port=1993,
+                    dry_run=True,
+                )
+            for bad_port in (80, 70000):
+                with self.assertRaises(ValueError):
+                    ce.install_configuration(
+                        email="uzivatel@cvut.cz",
+                        display_name="X",
+                        home=home,
+                        imap_port=bad_port,
+                        dry_run=True,
+                    )
+
+    def test_write_secure_file_does_not_chmod_preexisting_shared_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_dir = Path(tmp) / "shared"
+            shared_dir.mkdir(mode=0o755)
+            os.chmod(shared_dir, 0o755)
+            target = shared_dir / "unit.service"
+            ce.write_secure_file(target, "hello\n", file_mode=0o644, dir_mode=0o700, force_dir_mode=False)
+            self.assertEqual(stat.S_IMODE(shared_dir.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+
+    def test_authorize_select_loop_exits_promptly_without_deadlock(self) -> None:
+        r_fd, w_fd = os.pipe()
+        r_stream = os.fdopen(r_fd, "r", encoding="utf-8", buffering=1)
+
+        class FakeProc:
+            def __init__(self) -> None:
+                self.stdout = r_stream
+
+            def poll(self):
+                return None
+
+            def terminate(self) -> None:
+                pass
+
+            def wait(self, timeout=None) -> int:
+                return 0
+
+            def kill(self) -> None:
+                pass
+
+        try:
+            with mock.patch.object(authorize.shutil, "which", return_value="/usr/bin/journalctl"), \
+                 mock.patch.object(authorize, "wait_for_port", return_value=True), \
+                 mock.patch.object(authorize.subprocess, "Popen", return_value=FakeProc()), \
+                 mock.patch.object(authorize, "trigger_imap_login", return_value=(False, "Connection refused")):
+                t0 = time.monotonic()
+                rc = authorize.run_authorization("uzivatel@cvut.cz", "oauth2", timeout=5.0)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(rc, 1)
+                self.assertLess(elapsed, 2.0)
+        finally:
+            os.close(w_fd)
+            r_stream.close()
 
 
 if __name__ == "__main__":

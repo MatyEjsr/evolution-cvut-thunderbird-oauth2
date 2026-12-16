@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import sys
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,22 @@ OAUTH2_SCOPES = (
     "https://outlook.office.com/IMAP.AccessAsUser.All "
     "https://outlook.office.com/SMTP.Send offline_access"
 )
+TOKEN_KEYS = ("access_token", "access_token_expiry", "refresh_token", "last_activity")
+
+
+def validate_inputs(email: str, imap_port: int, smtp_port: int, redirect_port: int) -> None:
+    """Validate email and port arguments to prevent INI injection and port collisions."""
+    if not email or "@" not in email:
+        raise ValueError("Email must be a non-empty address containing '@'.")
+    if any(ch.isspace() or ch in "[]" for ch in email):
+        raise ValueError("Email must not contain whitespace or '[' / ']' characters.")
+
+    for name, port in (("imap_port", imap_port), ("smtp_port", smtp_port), ("redirect_port", redirect_port)):
+        if not isinstance(port, int) or isinstance(port, bool) or not (1024 <= port <= 65535):
+            raise ValueError(f"{name} must be an integer between 1024 and 65535 (got {port!r}).")
+
+    if len({imap_port, smtp_port, redirect_port}) != 3:
+        raise ValueError("imap_port, smtp_port, and redirect_port must all be distinct.")
 
 
 def detect_evolution_sources_dir(home: Path, override: str | None = None) -> Path:
@@ -60,10 +77,18 @@ def default_paths(home: Path, evolution_sources_override: str | None = None) -> 
     }
 
 
-def write_secure_file(path: Path, content: str, file_mode: int = 0o600, dir_mode: int = 0o700) -> None:
-    """Write a text file with explicit directory and file permissions."""
+def write_secure_file(
+    path: Path,
+    content: str,
+    file_mode: int = 0o600,
+    dir_mode: int | None = None,
+    force_dir_mode: bool = False,
+) -> None:
+    """Write a text file securely without altering permissions on pre-existing shared directories."""
+    existed_before = path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, dir_mode)
+    if dir_mode is not None and (force_dir_mode or not existed_before):
+        os.chmod(path.parent, dir_mode)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, file_mode)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(content)
@@ -101,27 +126,46 @@ def render_emailproxy_config(
     )
 
 
-def merge_emailproxy_config(existing_text: str | None, new_text: str, email: str) -> str:
-    """Preserve any existing tokens in emailproxy.config while updating server/account settings."""
+def merge_emailproxy_config(
+    existing_text: str | None,
+    new_text: str,
+    email: str,
+    clear_tokens: bool = False,
+) -> str:
+    """Merge new account/listener sections into existing emailproxy.config without clobbering other accounts."""
     if not existing_text:
         return new_text
-    existing_cfg = configparser.RawConfigParser()
-    existing_cfg.optionxform = str
-    existing_cfg.read_string(existing_text)
+
+    merged_cfg = configparser.RawConfigParser()
+    merged_cfg.optionxform = str
+    merged_cfg.read_string(existing_text)
 
     new_cfg = configparser.RawConfigParser()
     new_cfg.optionxform = str
     new_cfg.read_string(new_text)
 
-    if existing_cfg.has_section(email):
-        for key in ("access_token", "access_token_expiry", "refresh_token"):
-            if existing_cfg.has_option(email, key):
-                new_cfg.set(email, key, existing_cfg.get(email, key))
+    preserved_tokens: dict[str, str] = {}
+    if not clear_tokens and merged_cfg.has_section(email):
+        for key in TOKEN_KEYS:
+            if merged_cfg.has_option(email, key):
+                preserved_tokens[key] = merged_cfg.get(email, key)
 
-    from io import StringIO
+    for section in new_cfg.sections():
+        if section == email:
+            # Replace configured account fields cleanly, then restore any cached OAuth2 tokens.
+            merged_cfg.remove_section(section)
+            merged_cfg.add_section(section)
+        elif not merged_cfg.has_section(section):
+            merged_cfg.add_section(section)
+
+        for key, value in new_cfg.items(section):
+            merged_cfg.set(section, key, value)
+
+    for key, value in preserved_tokens.items():
+        merged_cfg.set(email, key, value)
 
     buf = StringIO()
-    new_cfg.write(buf)
+    merged_cfg.write(buf)
     return buf.getvalue()
 
 
@@ -298,9 +342,12 @@ def install_configuration(
     redirect_port: int = DEFAULT_REDIRECT_PORT,
     evolution_sources_override: str | None = None,
     local_password: str | None = None,
+    clear_tokens: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Generate and optionally write all proxy, systemd, and Evolution files."""
+    validate_inputs(email, imap_port, smtp_port, redirect_port)
+
     resolved_home = (home or Path.home()).expanduser()
     paths = default_paths(resolved_home, evolution_sources_override)
     existing_manifest = load_manifest(paths["manifest"])
@@ -328,7 +375,12 @@ def install_configuration(
     existing_proxy_text = (
         paths["proxy_config"].read_text(encoding="utf-8") if paths["proxy_config"].exists() else None
     )
-    proxy_cfg = merge_emailproxy_config(existing_proxy_text, raw_proxy_cfg, email)
+    proxy_cfg = merge_emailproxy_config(
+        existing_proxy_text,
+        raw_proxy_cfg,
+        email,
+        clear_tokens=clear_tokens,
+    )
     unit_text = render_systemd_unit(paths["venv_dir"] / "bin" / "emailproxy", paths["proxy_config"])
     sources = render_evolution_sources(
         email=email,
@@ -361,15 +413,34 @@ def install_configuration(
             "sources": sources,
         }
 
-    write_secure_file(paths["proxy_config"], proxy_cfg, file_mode=0o600, dir_mode=0o700)
-    write_secure_file(paths["unit_file"], unit_text, file_mode=0o644, dir_mode=0o755)
+    write_secure_file(
+        paths["proxy_config"],
+        proxy_cfg,
+        file_mode=0o600,
+        dir_mode=0o700,
+        force_dir_mode=True,
+    )
+    write_secure_file(
+        paths["unit_file"],
+        unit_text,
+        file_mode=0o644,
+        dir_mode=0o755,
+        force_dir_mode=False,
+    )
     for filename, content in sources.items():
-        write_secure_file(paths["evolution_sources"] / filename, content, file_mode=0o600, dir_mode=0o700)
+        write_secure_file(
+            paths["evolution_sources"] / filename,
+            content,
+            file_mode=0o600,
+            dir_mode=0o700,
+            force_dir_mode=False,
+        )
     write_secure_file(
         paths["manifest"],
         json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n",
         file_mode=0o600,
         dir_mode=0o700,
+        force_dir_mode=True,
     )
 
     keyring_stored = False
@@ -448,6 +519,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Store local proxy password in GNOME Keyring for IMAP and SMTP UIDs",
     )
+    parser.add_argument(
+        "--store-keyring-from-env",
+        action="store_true",
+        help=f"Read local proxy password from {keyring.PASSWORD_ENV_VAR} and store in GNOME Keyring",
+    )
+    parser.add_argument(
+        "--clear-tokens",
+        action="store_true",
+        help="Drop cached OAuth2 tokens for --email (use when rotating local proxy password)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing files")
     parser.add_argument("--uninstall", action="store_true", help="Remove files created by this installer")
     return parser
@@ -475,19 +556,28 @@ def main(argv: list[str] | None = None) -> int:
     if not args.email or "@" not in args.email:
         parser.error("--email with a valid address is required unless --uninstall is specified.")
 
-    result = install_configuration(
-        email=args.email.strip(),
-        display_name=args.name.strip(),
-        home=home,
-        client_id=args.client_id.strip(),
-        tenant=args.tenant.strip(),
-        imap_port=args.imap_port,
-        smtp_port=args.smtp_port,
-        redirect_port=args.redirect_port,
-        evolution_sources_override=args.evolution_sources_dir,
-        local_password=args.store_keyring_password,
-        dry_run=args.dry_run,
-    )
+    local_password = args.store_keyring_password
+    if args.store_keyring_from_env:
+        local_password = os.environ.get(keyring.PASSWORD_ENV_VAR) or local_password
+
+    try:
+        result = install_configuration(
+            email=args.email.strip(),
+            display_name=args.name.strip(),
+            home=home,
+            client_id=args.client_id.strip(),
+            tenant=args.tenant.strip(),
+            imap_port=args.imap_port,
+            smtp_port=args.smtp_port,
+            redirect_port=args.redirect_port,
+            evolution_sources_override=args.evolution_sources_dir,
+            local_password=local_password,
+            clear_tokens=args.clear_tokens,
+            dry_run=args.dry_run,
+        )
+    except ValueError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
 
     if args.dry_run:
         print("[dry-run] Would write:")

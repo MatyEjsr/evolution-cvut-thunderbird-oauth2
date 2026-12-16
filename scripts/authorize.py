@@ -7,6 +7,7 @@ import argparse
 import base64
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -15,6 +16,7 @@ import threading
 import time
 
 URL_PATTERN = re.compile(r"Please visit the following URL to authenticate account \S+:\s+(https://\S+)")
+PASSWORD_ENV_VAR = "EVOLUTION_OAUTH2_LOCAL_PASSWORD"
 
 
 def open_browser(url: str) -> bool:
@@ -34,6 +36,18 @@ def open_browser(url: str) -> bool:
         return True
     except OSError:
         return False
+
+
+def wait_for_port(host: str, port: int, timeout: float = 10.0) -> bool:
+    """Wait until a local TCP port accepts connections (mitigates service startup race)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=1.0):
+                return True
+        except OSError:
+            time.sleep(0.2)
+    return False
 
 
 def trigger_imap_login(email: str, password: str, host: str, port: int, timeout: float = 180.0) -> tuple[bool, str]:
@@ -77,6 +91,10 @@ def run_authorization(
         print("journalctl not found; cannot watch proxy logs automatically.", file=sys.stderr)
         return 1
 
+    if not wait_for_port(host, port, timeout=10.0):
+        print(f"Proxy port {host}:{port} did not become ready in time.", file=sys.stderr)
+        return 1
+
     proc = subprocess.Popen(
         [journalctl_bin, "--user", "-u", service, "-f", "-n", "0", "--no-pager"],
         stdout=subprocess.PIPE,
@@ -98,15 +116,30 @@ def run_authorization(
     thread.start()
 
     url_printed = False
+    auth_completed_in_log = False
     deadline = time.monotonic() + timeout
     try:
-        while thread.is_alive() and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
             if proc.stdout is None:
                 break
+            if not thread.is_alive() and not url_printed:
+                break
+            if not thread.is_alive() and imap_result.get("ok"):
+                break
+            if auth_completed_in_log and not thread.is_alive():
+                break
+
+            ready, _, _ = select.select([proc.stdout], [], [], min(0.25, max(0.01, remaining)))
+            if not ready:
+                continue
+
             line = proc.stdout.readline()
             if not line:
-                time.sleep(0.1)
+                if proc.poll() is not None:
+                    break
                 continue
+
             match = URL_PATTERN.search(line)
             if match and not url_printed:
                 url_printed = True
@@ -116,11 +149,13 @@ def run_authorization(
                 if not open_browser(auth_url):
                     print("Nepodařilo se automaticky otevřít prohlížeč — zkopírujte prosím výše uvedené URL ručně.")
                 print("Dokončete přihlášení účtem ČVUT + MFA v prohlížeči...\n")
-            elif "Successfully authenticated IMAP connection" in line:
-                break
+            elif "Successfully authenticated IMAP connection" in line or "successfully authenticated" in line.lower():
+                auth_completed_in_log = True
+                if not thread.is_alive():
+                    break
             elif "Caught network error" in line or "Authorisation result error" in line:
                 print(f"[proxy] {line.strip()}", file=sys.stderr)
-        thread.join(timeout=5.0)
+        thread.join(timeout=2.0)
     finally:
         proc.terminate()
         try:
@@ -132,6 +167,16 @@ def run_authorization(
         print("OK: OAuth2 autorizace proběhla úspěšně a token je uložený.")
         return 0
 
+    # If the upstream IMAP server closed the idle pre-auth socket mid-MFA,
+    # run one quick verification login now that the token is stored.
+    if auth_completed_in_log:
+        ok, msg = trigger_imap_login(email, password, host, port, timeout=15.0)
+        if ok:
+            print("OK: OAuth2 autorizace proběhla úspěšně a token je uložený.")
+            return 0
+        print(f"Ověření po autorizaci selhalo: {msg}", file=sys.stderr)
+        return 1
+
     print(f"Autorizace se nedokončila: {imap_result.get('msg', 'timeout')}", file=sys.stderr)
     return 1
 
@@ -139,15 +184,21 @@ def run_authorization(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Automate first-time OAuth2 login through email-oauth2-proxy.")
     parser.add_argument("--email", required=True, help="Email address")
-    parser.add_argument("--password", required=True, help="Local dummy password (NOT your CVUT SSO password)")
+    parser.add_argument("--password", default="", help=f"Local dummy password (or set {PASSWORD_ENV_VAR})")
     parser.add_argument("--service", default="evolution-cvut-oauth2-proxy.service", help="systemd user unit name")
     parser.add_argument("--host", default="127.0.0.1", help="Local IMAP proxy host")
     parser.add_argument("--port", type=int, default=1993, help="Local IMAP proxy port")
     parser.add_argument("--timeout", type=float, default=180.0, help="Seconds to wait for MFA completion")
     args = parser.parse_args(argv)
+
+    password = args.password or os.environ.get(PASSWORD_ENV_VAR, "")
+    if not password:
+        print(f"--password or {PASSWORD_ENV_VAR} is required.", file=sys.stderr)
+        return 2
+
     return run_authorization(
         email=args.email,
-        password=args.password,
+        password=password,
         service=args.service,
         host=args.host,
         port=args.port,

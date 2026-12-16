@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check shell syntax
+        run: bash -n bootstrap.sh install.sh uninstall.sh scripts/status.sh
+
+      - name: Compile Python sources
+        run: python3 -m py_compile scripts/keyring.py scripts/configure_evolution.py scripts/authorize.py tests/test_configure_evolution.py
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Smoke test dry-run install and uninstall
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+          HOME="$TMP_HOME" ./install.sh --dry-run --email test@cvut.cz --name "Test User"
+          test -z "$(ls -A "$TMP_HOME")"
+          HOME="$TMP_HOME" ./uninstall.sh --dry-run
+          if HOME="$TMP_HOME" ./install.sh --email 2>/dev/null; then
+            echo "Expected --email without value to fail"
+            exit 1
+          fi
